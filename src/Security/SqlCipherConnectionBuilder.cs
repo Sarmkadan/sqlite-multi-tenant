@@ -46,10 +46,13 @@ public static class SqlCipherConnectionBuilder
     /// The passphrase or raw hex key used by SQLCipher.  Must not be null or empty.
     /// </param>
     /// <param name="version">
-    /// SQLCipher compatibility version (1–4). Defaults to <c>4</c>, which uses the
-    /// most recent defaults. Adjust when interoperating with older SQLCipher databases.
+    /// Intended SQLCipher compatibility version (1–4). Defaults to <c>4</c>. This value is accepted
+    /// but is not currently written into the returned connection string.
     /// </param>
     /// <returns>A connection string with the <c>Password</c> parameter set.</returns>
+    /// <exception cref="ArgumentException">
+    /// Thrown when <paramref name="databasePath"/> or <paramref name="encryptionKey"/> is null, empty or whitespace.
+    /// </exception>
     public static string BuildConnectionString(string databasePath, string encryptionKey, int version = 4)
     {
         if (string.IsNullOrWhiteSpace(databasePath))
@@ -79,6 +82,14 @@ public static class SqlCipherConnectionBuilder
     /// <param name="connection">An open <see cref="SQLiteConnection"/>.</param>
     /// <param name="encryptionKey">The passphrase or raw hex key.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the key statement has been executed or ignored.</returns>
+    /// <remarks>
+    /// If the underlying SQLite build does not support <c>PRAGMA key</c>, the resulting
+    /// <see cref="System.Data.SQLite.SQLiteException"/> is swallowed and the method completes
+    /// without error. Callers that require encryption must verify it separately.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="connection"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="encryptionKey"/> is null, empty or whitespace.</exception>
     public static async Task ApplyEncryptionKeyAsync(
         SQLiteConnection connection,
         string encryptionKey,
@@ -120,6 +131,14 @@ public static class SqlCipherConnectionBuilder
     /// <param name="connection">An open and already unlocked <see cref="SQLiteConnection"/>.</param>
     /// <param name="newKey">The new passphrase or raw hex key.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the rekey statement has been executed or ignored.</returns>
+    /// <remarks>
+    /// As with <see cref="ApplyEncryptionKeyAsync"/>, a <see cref="System.Data.SQLite.SQLiteException"/>
+    /// raised because <c>PRAGMA rekey</c> is unsupported is swallowed, so the method may complete
+    /// without re-encrypting the database.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="connection"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="newKey"/> is null, empty or whitespace.</exception>
     public static async Task RekeyAsync(
         SQLiteConnection connection,
         string newKey,

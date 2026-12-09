@@ -38,6 +38,14 @@ public interface IRateLimiter
     Task<RateLimitStatus> GetStatusAsync(string identifier);
 }
 
+/// <summary>
+/// In-memory implementation of <see cref="IRateLimiter"/> that tracks request timestamps per identifier
+/// using a sliding-window token bucket, and periodically removes buckets that have not been accessed recently.
+/// </summary>
+/// <remarks>
+/// State is held in process memory only, so limits are not shared across application instances.
+/// Call <see cref="Dispose"/> to stop the background cleanup timer.
+/// </remarks>
 public sealed class RateLimiter : IRateLimiter
 {
     private readonly Dictionary<string, RateLimitBucket> _buckets;
@@ -67,6 +75,11 @@ public sealed class RateLimiter : IRateLimiter
     /// Checks if a request is allowed under the rate limit.
     /// Uses token bucket algorithm.
     /// </summary>
+    /// <param name="identifier">The identifier to check (e.g., IP address or user ID). Must not be null or empty.</param>
+    /// <param name="maxRequests">Maximum number of requests allowed in the time window.</param>
+    /// <param name="window">The time window for the rate limit.</param>
+    /// <returns>A <see cref="RateLimitResult"/> indicating whether the request is allowed and current usage.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="identifier"/> is null or empty.</exception>
     public async Task<RateLimitResult> CheckLimitAsync(
         string identifier,
         int maxRequests,
@@ -134,6 +147,9 @@ public sealed class RateLimiter : IRateLimiter
     /// <summary>
     /// Resets the rate limit for an identifier.
     /// </summary>
+    /// <param name="identifier">The identifier to reset. Must not be null or empty.</param>
+    /// <returns>A task representing the reset operation.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="identifier"/> is null or empty.</exception>
     public async Task ResetAsync(string identifier)
     {
         ArgumentException.ThrowIfNullOrEmpty(identifier);
@@ -155,6 +171,12 @@ public sealed class RateLimiter : IRateLimiter
     /// <summary>
     /// Gets the current rate limit status.
     /// </summary>
+    /// <param name="identifier">The identifier to get status for. Must not be null or empty.</param>
+    /// <returns>
+    /// A <see cref="RateLimitStatus"/> with the current request count. For an unknown identifier
+    /// the count is zero and the timestamps are left at their default values.
+    /// </returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="identifier"/> is null or empty.</exception>
     public async Task<RateLimitStatus> GetStatusAsync(string identifier)
     {
         ArgumentException.ThrowIfNullOrEmpty(identifier);
@@ -239,6 +261,10 @@ public sealed class RateLimiter : IRateLimiter
         }
     }
 
+    /// <summary>
+    /// Stops the background cleanup timer and releases its resources.
+    /// Tracked buckets are not cleared by this method.
+    /// </summary>
     public void Dispose()
     {
         _cleanupTimer?.Dispose();
