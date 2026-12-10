@@ -137,11 +137,11 @@ public class InsertUpdateBuilderTests
         var (query, parameters) = builder.Build();
 
         // Assert
-        query.Should().Be("INSERT INTO [UserData] ([First Name], [Last-Name], [Email_Address]) VALUES (@First Name, @Last-Name, @Email_Address)");
+        query.Should().Be("INSERT INTO [UserData] ([First Name], [Last-Name], [Email_Address]) VALUES (@First_Name_0, @Last_Name_1, @Email_Address)");
         parameters.Should().BeEquivalentTo(new Dictionary<string, object>
         {
-            { "First Name", "John" },
-            { "Last-Name", "Doe" },
+            { "First_Name_0", "John" },
+            { "Last_Name_1", "Doe" },
             { "Email_Address", "test@example.com" }
         });
     }
@@ -418,11 +418,11 @@ public class InsertUpdateBuilderTests
         var (query, parameters) = builder.Build();
 
         // Assert
-        query.Should().Be("UPDATE [UserData] SET [First Name] = @First Name, [Last-Name] = @Last-Name WHERE Id = 1");
+        query.Should().Be("UPDATE [UserData] SET [First Name] = @First_Name_0, [Last-Name] = @Last_Name_1 WHERE Id = 1");
         parameters.Should().BeEquivalentTo(new Dictionary<string, object>
         {
-            { "First Name", "John" },
-            { "Last-Name", "Doe" }
+            { "First_Name_0", "John" },
+            { "Last_Name_1", "Doe" }
         });
     }
 

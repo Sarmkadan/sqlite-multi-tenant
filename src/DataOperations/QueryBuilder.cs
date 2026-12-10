@@ -153,15 +153,16 @@ public sealed class QueryBuilder
         var paramNames = new List<string>();
         foreach (var value in valuesList)
         {
-            var paramName = $"p_{column}_{_parameters.Count}";
+            var paramName = SqlIdentifier.ToParameterName("p_" + column, _parameters.Count);
             paramNames.Add(paramName);
             _parameters.Add((paramName, value ?? DBNull.Value));
         }
 
+        var quotedColumn = SqlIdentifier.Quote(column);
         var placeholders = string.Join(", ", paramNames.Select(p => $"@{p}"));
         _whereClause = !string.IsNullOrEmpty(_whereClause)
-            ? "(" + _whereClause + ") AND ([" + column + "] IN (" + placeholders + "))"
-            : "[" + column + "] IN (" + placeholders + ")";
+            ? "(" + _whereClause + ") AND (" + quotedColumn + " IN (" + placeholders + "))"
+            : quotedColumn + " IN (" + placeholders + ")";
 
         return this;
     }
@@ -339,7 +340,7 @@ public sealed class QueryBuilder
                     _query.Append(", ");
                 }
 
-                _query.Append('[').Append(_columns[i]).Append(']');
+                _query.Append(SqlIdentifier.Quote(_columns[i]));
             }
         }
         else
@@ -348,7 +349,7 @@ public sealed class QueryBuilder
         }
 
         // FROM clause
-        _query.Append(" FROM [").Append(_tableName).Append(']');
+        _query.Append(" FROM ").Append(SqlIdentifier.Quote(_tableName));
 
         // JOIN clauses
         foreach (var join in _joins)
@@ -373,7 +374,7 @@ public sealed class QueryBuilder
                     _query.Append(", ");
                 }
 
-                _query.Append('[').Append(_groupBy[i]).Append(']');
+                _query.Append(SqlIdentifier.Quote(_groupBy[i]));
             }
         }
 
@@ -394,7 +395,7 @@ public sealed class QueryBuilder
                     _query.Append(", ");
                 }
 
-                _query.Append('[').Append(_orderBy[i].column).Append("] ").Append(_orderBy[i].direction);
+                _query.Append(SqlIdentifier.Quote(_orderBy[i].column)).Append(' ').Append(_orderBy[i].direction);
             }
         }
 
@@ -505,38 +506,44 @@ public sealed class InsertBuilder
             throw new InvalidOperationException("No values specified for insert");
         }
 
-        var sb = StringBuilderPool.Rent(128);
-        sb.Append("INSERT INTO [").Append(_tableName).Append("] (");
+        var columns = _values.Keys.ToList();
+        var names = SqlIdentifier.ToParameterNames(columns);
 
-        bool first = true;
-        foreach (var col in _values.Keys)
+        var sb = StringBuilderPool.Rent(128);
+        sb.Append("INSERT INTO ").Append(SqlIdentifier.Quote(_tableName)).Append(" (");
+
+        for (int i = 0; i < columns.Count; i++)
         {
-            if (!first)
+            if (i > 0)
             {
                 sb.Append(", ");
             }
 
-            sb.Append('[').Append(col).Append(']');
-            first = false;
+            sb.Append(SqlIdentifier.Quote(columns[i]));
         }
 
         sb.Append(") VALUES (");
-        first = true;
-        foreach (var col in _values.Keys)
+        for (int i = 0; i < names.Count; i++)
         {
-            if (!first)
+            if (i > 0)
             {
                 sb.Append(", ");
             }
 
-            sb.Append('@').Append(col);
-            first = false;
+            sb.Append('@').Append(names[i]);
         }
         sb.Append(')');
 
         string query = sb.ToString();
         StringBuilderPool.Return(sb);
-        return (query, _values);
+
+        var parameters = new Dictionary<string, object>(columns.Count);
+        for (int i = 0; i < columns.Count; i++)
+        {
+            parameters[names[i]] = _values[columns[i]];
+        }
+
+        return (query, parameters);
     }
 }
 
@@ -615,25 +622,33 @@ public sealed class UpdateBuilder
             throw new InvalidOperationException("WHERE condition is required for safety");
         }
 
-        var sb = StringBuilderPool.Rent(128);
-        sb.Append("UPDATE [").Append(_tableName).Append("] SET ");
+        var columns = _values.Keys.ToList();
+        var names = SqlIdentifier.ToParameterNames(columns);
 
-        bool first = true;
-        foreach (var col in _values.Keys)
+        var sb = StringBuilderPool.Rent(128);
+        sb.Append("UPDATE ").Append(SqlIdentifier.Quote(_tableName)).Append(" SET ");
+
+        for (int i = 0; i < columns.Count; i++)
         {
-            if (!first)
+            if (i > 0)
             {
                 sb.Append(", ");
             }
 
-            sb.Append('[').Append(col).Append("] = @").Append(col);
-            first = false;
+            sb.Append(SqlIdentifier.Quote(columns[i])).Append(" = @").Append(names[i]);
         }
 
         sb.Append(" WHERE ").Append(_whereClause);
 
         string query = sb.ToString();
         StringBuilderPool.Return(sb);
-        return (query, _values);
+
+        var parameters = new Dictionary<string, object>(columns.Count);
+        for (int i = 0; i < columns.Count; i++)
+        {
+            parameters[names[i]] = _values[columns[i]];
+        }
+
+        return (query, parameters);
     }
 }

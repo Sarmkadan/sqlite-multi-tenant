@@ -13,6 +13,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using SqliteMultiTenant.Utilities;
 
 namespace SqliteMultiTenant.DataOperations;
 
@@ -158,10 +159,10 @@ public sealed class DataImporter
                     }
 
                     // Build INSERT SQL once for the entire batch
-                    var columnList = string.Join(", ", columnNames.Select(c => $"[{c}]"));
+                    var columnList = string.Join(", ", columnNames.Select(SqlIdentifier.Quote));
                     var paramList = string.Join(", ", Enumerable.Range(0, columnNames.Length)
                         .Select(j => $"@p{j}"));
-                    var insertSql = $"INSERT INTO [{tableName}] ({columnList}) VALUES ({paramList})";
+                    var insertSql = $"INSERT INTO {SqlIdentifier.Quote(tableName)} ({columnList}) VALUES ({paramList})";
 
                     // Prepare command once for the entire batch
                     using (var command = connection.CreateCommand())
@@ -325,10 +326,10 @@ public sealed class DataImporter
                 var columns = properties.Select(p => p.Name).ToList();
 
                 // Build INSERT SQL once
-                var columnList = string.Join(", ", columns.Select(c => $"[{c}]"));
+                var columnList = string.Join(", ", columns.Select(SqlIdentifier.Quote));
                 var paramList = string.Join(", ", Enumerable.Range(0, columns.Count)
                     .Select(i => $"@p{i}"));
-                var insertSql = $"INSERT INTO [{tableName}] ({columnList}) VALUES ({paramList})";
+                var insertSql = $"INSERT INTO {SqlIdentifier.Quote(tableName)} ({columnList}) VALUES ({paramList})";
 
                 // Prepare command once for the entire batch
                 using (var command = connection.CreateCommand())

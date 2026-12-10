@@ -11,6 +11,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using SqliteMultiTenant.Utilities;
 
 namespace SqliteMultiTenant.Operations;
 
@@ -157,9 +158,9 @@ public sealed class BulkInsertBuilder
         var columnNames = batch[0].Keys.ToList();
 
         // Build parameter placeholders and column list once for the batch
-        var columnList = string.Join(", ", columnNames.Select(c => $"[{c}]"));
+        var columnList = string.Join(", ", columnNames.Select(SqlIdentifier.Quote));
         var paramList = string.Join(", ", columnNames.Select((_, i) => $"@p{i}"));
-        var insertSql = $"INSERT INTO [{_tableName}] ({columnList}) VALUES ({paramList})\n";
+        var insertSql = $"INSERT INTO {SqlIdentifier.Quote(_tableName)} ({columnList}) VALUES ({paramList})\n";
 
         // Prepare the command once for the entire batch
         using (var command = _connection.CreateCommand())
@@ -205,7 +206,7 @@ public sealed class BulkInsertBuilder
 
         foreach (var record in _records)
         {
-            var columnList = string.Join(", ", columnNames.Select(c => $"[{c}]"));
+            var columnList = string.Join(", ", columnNames.Select(SqlIdentifier.Quote));
             var values = new List<string>();
 
             foreach (var columnName in columnNames)
@@ -222,7 +223,7 @@ public sealed class BulkInsertBuilder
             }
 
             var valueList = string.Join(", ", values);
-            sql.AppendLine($"INSERT INTO [{_tableName}] ({columnList}) VALUES ({valueList});");
+            sql.AppendLine($"INSERT INTO {SqlIdentifier.Quote(_tableName)} ({columnList}) VALUES ({valueList});");
         }
 
         return sql.ToString();
@@ -312,11 +313,11 @@ public sealed class BulkUpdateBuilder
         try
         {
             var setClause = string.Join(", ",
-                _updates.Select((u, i) => $"[{u.Key}] = @update{i}"));
+                _updates.Select((u, i) => $"{SqlIdentifier.Quote(u.Key)} = @update{i}"));
 
             using (var command = _connection.CreateCommand())
             {
-                command.CommandText = $"UPDATE [{_tableName}] SET {setClause} WHERE {_whereClause}";
+                command.CommandText = $"UPDATE {SqlIdentifier.Quote(_tableName)} SET {setClause} WHERE {_whereClause}";
 
                 for (int i = 0; i < _updates.Count; i++)
                 {
