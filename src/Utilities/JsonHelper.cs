@@ -33,6 +33,24 @@ public static class JsonHelper
         Converters = { new JsonStringEnumConverter() }
     };
 
+    private static readonly JsonSerializerOptions MergeOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = true
+    };
+
+    private static readonly JsonSerializerOptions PrettyPrintOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
+    private static readonly JsonSerializerOptions MinifyOptions = new()
+    {
+        WriteIndented = false,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
     /// <summary>
     /// Serializes an object to formatted JSON.
     /// </summary>
@@ -113,14 +131,8 @@ public static class JsonHelper
             using var doc1 = JsonDocument.Parse(json1);
             using var doc2 = JsonDocument.Parse(json2);
 
-            var options = new JsonSerializerOptions
-            {
-                PropertyNameCaseInsensitive = true,
-                WriteIndented = true
-            };
-
             var merged = MergeElements(doc1.RootElement, doc2.RootElement);
-            return JsonSerializer.Serialize(merged, options);
+            return JsonSerializer.Serialize(merged, MergeOptions);
         }
         catch (JsonException ex)
         {
@@ -215,13 +227,7 @@ public static class JsonHelper
         try
         {
             using var doc = JsonDocument.Parse(json);
-            var options = new JsonSerializerOptions
-            {
-                WriteIndented = true,
-                PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-            };
-
-            return JsonSerializer.Serialize(doc.RootElement, options);
+            return JsonSerializer.Serialize(doc.RootElement, PrettyPrintOptions);
         }
         catch
         {
@@ -244,13 +250,7 @@ public static class JsonHelper
         try
         {
             using var doc = JsonDocument.Parse(json);
-            var options = new JsonSerializerOptions
-            {
-                WriteIndented = false,
-                PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-            };
-
-            return JsonSerializer.Serialize(doc.RootElement, options);
+            return JsonSerializer.Serialize(doc.RootElement, MinifyOptions);
         }
         catch
         {
