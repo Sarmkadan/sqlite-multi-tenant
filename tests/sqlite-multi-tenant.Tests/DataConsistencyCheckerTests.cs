@@ -85,6 +85,33 @@ public sealed class DataConsistencyCheckerTests
     }
 
     [Fact]
+    public async Task CheckDatabaseIntegrityAsync_WhenChecksFailOnCorruptFile_ReturnsUnhealthyResultWithoutAggregateException()
+    {
+        // Arrange
+        var path = Path.Combine(Path.GetTempPath(), $"consistency-{Guid.NewGuid():N}.db");
+        await File.WriteAllBytesAsync(path, new byte[4096]);
+        _logger.LogWarning("Corrupted database file created at {DatabasePath} for {TestName}", path, nameof(CheckDatabaseIntegrityAsync_WhenChecksFailOnCorruptFile_ReturnsUnhealthyResultWithoutAggregateException));
+
+        try
+        {
+            using var connection = new SQLiteConnection($"Data Source={path}");
+            await connection.OpenAsync();
+
+            // Act: any exception escaping a check fails the test directly, so an AggregateException would surface here
+            var result = await _checker.CheckDatabaseIntegrityAsync(connection);
+
+            // Assert
+            result.IntegrityCheckPassed.Should().BeFalse();
+            result.IsHealthy.Should().BeFalse();
+        }
+        finally
+        {
+            SQLiteConnection.ClearAllPools();
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public async Task CheckDatabaseIntegrityAsync_WithCorruptData_SimulatesFailure()
     {
         // This is a placeholder test for corruption scenario, normally handled by PRAGMA integrity_check

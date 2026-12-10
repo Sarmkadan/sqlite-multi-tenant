@@ -156,23 +156,14 @@ public sealed class DataConsistencyChecker : IEquatable<DataConsistencyChecker>
 
         try
         {
-            var result = new ConsistencyCheckResult();
-
-            // Define all checks as (name, func) tuples
-            var checks = new List<(string name, Func<SQLiteConnection, ConsistencyCheckResult, Task> check)>
+            var result = new ConsistencyCheckResult
             {
-                ("IntegrityCheck", (conn, res) => VerifyDatabaseIntegrityAsync(conn).ContinueWith(t => res.IntegrityCheckPassed = t.Result)),
-                ("OrphanedRecords", (conn, res) => FindOrphanedRecordsAsync(conn).ContinueWith(t => res.OrphanedRecords = t.Result)),
-                ("ForeignKeyViolations", (conn, res) => CheckForeignKeyConstraintsAsync(conn).ContinueWith(t => res.ForeignKeyViolations = t.Result)),
-                ("MissingIndexes", (conn, res) => FindMissingIndexesAsync(conn).ContinueWith(t => res.MissingIndexes = t.Result)),
-                ("TableStatistics", (conn, res) => GetTableStatisticsAsync(conn).ContinueWith(t => res.TableStatistics = t.Result))
+                IntegrityCheckPassed = await VerifyDatabaseIntegrityAsync(connection),
+                OrphanedRecords = await FindOrphanedRecordsAsync(connection),
+                ForeignKeyViolations = await CheckForeignKeyConstraintsAsync(connection),
+                MissingIndexes = await FindMissingIndexesAsync(connection),
+                TableStatistics = await GetTableStatisticsAsync(connection)
             };
-
-            // Execute all checks
-            foreach (var (name, check) in checks)
-            {
-                await check(connection, result);
-            }
 
             result.CheckedAt = DateTime.UtcNow;
             result.IsHealthy = result.IntegrityCheckPassed
