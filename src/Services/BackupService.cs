@@ -505,23 +505,18 @@ public sealed class BackupService : IBackupService
         {
             Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
 
-            using var source = new SQLiteConnection($"Data Source={sourceDatabasePath};");
-            using var destination = new SQLiteConnection($"Data Source={destinationPath};");
+            bool stoppedByCancellation = false;
 
-            await source.OpenAsync(cancellationToken);
-            await destination.OpenAsync(cancellationToken);
-
-            SQLiteBackupCallback? callback = null;
-
-            if (progress is not null)
+            SQLiteBackupCallback callback = (src, srcName, dst, dstName, pages, remainingPages, totalPages, retry) =>
             {
-                callback = (src, srcName, dst, dstName, pages, remainingPages, totalPages, retry) =>
+                if (cancellationToken.IsCancellationRequested)
                 {
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        return false;
-                    }
+                    stoppedByCancellation = true;
+                    return false;
+                }
 
+                if (progress is not null)
+                {
                     int copied = totalPages - remainingPages;
                     progress.Report(new BackupProgress
                     {
@@ -529,28 +524,61 @@ public sealed class BackupService : IBackupService
                         PagesRemaining = remainingPages,
                         TotalPages = totalPages
                     });
-                    return true;
-                };
+                }
+
+                return true;
+            };
+
+            using (var source = new SQLiteConnection($"Data Source={sourceDatabasePath};"))
+            using (var destination = new SQLiteConnection($"Data Source={destinationPath};"))
+            {
+                await source.OpenAsync(cancellationToken);
+                await destination.OpenAsync(cancellationToken);
+
+                // The token is not passed to Task.Run: awaiting must not return while BackupDatabase
+                // is still running, otherwise the connections would be disposed mid-backup.
+                // The callback stops the backup at the next step once cancellation is requested.
+                await Task.Run(() =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    source.BackupDatabase(destination, "main", "main", pagesPerStep, callback, 0);
+                });
             }
 
-            await Task.Run(() =>
+            if (stoppedByCancellation)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                source.BackupDatabase(destination, "main", "main", pagesPerStep, callback, 0);
-            }, cancellationToken);
+                throw new OperationCanceledException(cancellationToken);
+            }
 
             _logger.LogInformation(
                 "Backup completed: {Source} -> {Destination}", sourceDatabasePath, destinationPath);
         }
         catch (OperationCanceledException)
         {
+            DeletePartialDestination(destinationPath);
             _logger.LogWarning("Backup cancelled: {Source}", sourceDatabasePath);
             throw;
         }
         catch (Exception ex)
         {
+            DeletePartialDestination(destinationPath);
             _logger.LogError(ex, "Backup failed for {Source}", sourceDatabasePath);
             throw;
+        }
+    }
+
+    private void DeletePartialDestination(string destinationPath)
+    {
+        try
+        {
+            if (File.Exists(destinationPath))
+            {
+                File.Delete(destinationPath);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not delete partial backup {Destination}", destinationPath);
         }
     }
 }

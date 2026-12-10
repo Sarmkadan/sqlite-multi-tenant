@@ -321,4 +321,89 @@ public sealed class BackupServiceIntegrationTests : IDisposable
             fileNames.Should().NotContain(expectedName);
         }
     }
+
+    [Fact]
+    public async Task BackupWithProgressAsync_CancelledFromProgress_ThrowsAndRemovesPartialFile()
+    {
+        // Arrange - enough rows to span many pages so the backup needs many single-page steps
+        var sourceDbPath = CreateLargeTenantDb("cancel_from_progress", 2000);
+        var destinationPath = Path.Combine(_tempDir, $"partial_{Guid.NewGuid():N}.db");
+        _createdFiles.Add(destinationPath);
+
+        using var cts = new CancellationTokenSource();
+        var progress = new CancelOnReportProgress(cts);
+        var service = new BackupService(Substitute.For<IBackupRepository>(), Substitute.For<ILogger<BackupService>>());
+
+        // Act
+        Func<Task> act = () => service.BackupWithProgressAsync(sourceDbPath, destinationPath, progress, 1, cts.Token);
+
+        // Assert
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        File.Exists(destinationPath).Should().BeFalse("a cancelled backup must not leave a partial destination file");
+    }
+
+    [Fact]
+    public async Task BackupWithProgressAsync_NullProgressAndAlreadyCancelledToken_ThrowsAndRemovesDestination()
+    {
+        // Arrange
+        var sourceDbPath = CreateTenantDb("precancelled");
+        var destinationPath = Path.Combine(_tempDir, $"precancelled_{Guid.NewGuid():N}.db");
+        _createdFiles.Add(destinationPath);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var service = new BackupService(Substitute.For<IBackupRepository>(), Substitute.For<ILogger<BackupService>>());
+
+        // Act
+        Func<Task> act = () => service.BackupWithProgressAsync(sourceDbPath, destinationPath, null, -1, cts.Token);
+
+        // Assert
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        File.Exists(destinationPath).Should().BeFalse("a cancelled backup must not leave a destination file");
+    }
+
+    private string CreateLargeTenantDb(string suffix, int rowCount)
+    {
+        var dbPath = Path.Combine(_tempDir, $"large_{suffix}_{Guid.NewGuid():N}.db");
+        _createdFiles.Add(dbPath);
+
+        using var conn = new SQLiteConnection($"Data Source={dbPath};Version=3;");
+        conn.Open();
+
+        using (var command = conn.CreateCommand())
+        {
+            command.CommandText = "CREATE TABLE IF NOT EXISTS Documents (Id INTEGER PRIMARY KEY, Title TEXT NOT NULL)";
+            command.ExecuteNonQuery();
+        }
+
+        var payload = new string('x', 1000);
+        using var transaction = conn.BeginTransaction();
+        using (var command = conn.CreateCommand())
+        {
+            command.CommandText = "INSERT INTO Documents (Title) VALUES (@title)";
+            command.Parameters.AddWithValue("@title", payload);
+            for (int i = 0; i < rowCount; i++)
+            {
+                command.ExecuteNonQuery();
+            }
+        }
+        transaction.Commit();
+
+        return dbPath;
+    }
+
+    private sealed class CancelOnReportProgress : IProgress<BackupProgress>
+    {
+        private readonly CancellationTokenSource _cancellationTokenSource;
+
+        public CancelOnReportProgress(CancellationTokenSource cancellationTokenSource)
+        {
+            _cancellationTokenSource = cancellationTokenSource;
+        }
+
+        public void Report(BackupProgress value)
+        {
+            _cancellationTokenSource.Cancel();
+        }
+    }
 }
