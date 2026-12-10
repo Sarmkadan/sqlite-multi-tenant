@@ -96,6 +96,91 @@ public class PathUtilitiesTests
     }
 
     /// <summary>
+    /// Tests that SafeCombinePath rejects a sibling directory whose name shares a prefix with the base path.
+    /// </summary>
+    [Fact]
+    public void SafeCombinePath_WithSiblingDirectorySharingPrefix_ThrowsInvalidOperationException()
+    {
+        // Arrange
+        string basePath = "/data/tenants";
+        string relativePath = "../tenants-evil/x.db";
+
+        // Act
+        Action act = () => PathUtilities.SafeCombinePath(basePath, relativePath);
+
+        // Assert
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    /// <summary>
+    /// Tests that SafeCombinePath rejects a single '..' segment that escapes the base path.
+    /// </summary>
+    [Fact]
+    public void SafeCombinePath_WithParentDirectoryEscape_ThrowsInvalidOperationException()
+    {
+        // Arrange
+        string basePath = "/data/tenants";
+        string relativePath = "../x.db";
+
+        // Act
+        Action act = () => PathUtilities.SafeCombinePath(basePath, relativePath);
+
+        // Assert
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    /// <summary>
+    /// Tests that SafeCombinePath accepts a nested path located inside the base path.
+    /// </summary>
+    [Fact]
+    public void SafeCombinePath_WithNestedValidPath_ReturnsResolvedPath()
+    {
+        // Arrange
+        string basePath = "/data/tenants";
+        string relativePath = "tenant1/db/file.db";
+
+        // Act
+        string result = PathUtilities.SafeCombinePath(basePath, relativePath);
+
+        // Assert
+        result.Should().Be(Path.GetFullPath(Path.Combine(basePath, relativePath)));
+    }
+
+    /// <summary>
+    /// Tests that SafeCombinePath accepts a relative path when the base path ends with a directory separator.
+    /// </summary>
+    [Fact]
+    public void SafeCombinePath_WithBasePathTrailingSeparator_ReturnsResolvedPath()
+    {
+        // Arrange
+        string basePath = "/data/tenants" + Path.DirectorySeparatorChar;
+        string relativePath = "tenant1.db";
+
+        // Act
+        string result = PathUtilities.SafeCombinePath(basePath, relativePath);
+
+        // Assert
+        result.Should().Be(Path.GetFullPath(Path.Combine("/data/tenants", relativePath)));
+    }
+
+    /// <summary>
+    /// Tests that SafeCombinePath rejects an absolute relative path that points outside the base path.
+    /// </summary>
+    [Fact]
+    public void SafeCombinePath_WithAbsoluteRelativePathOutsideBase_ThrowsInvalidOperationException()
+    {
+        // Arrange
+        string basePath = "/data/tenants";
+        string relativePath = "/etc/passwd";
+
+        // Act
+        Action act = () => PathUtilities.SafeCombinePath(basePath, relativePath);
+
+        // Assert
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    /// <summary>
     /// Tests that SafeCreateDirectory creates a directory and returns true for a valid path.
     /// </summary>
     [Fact]

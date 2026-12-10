@@ -30,10 +30,15 @@ public static class PathUtilities
 
         var fullPath = Path.Combine(basePath, relativePath);
         var resolvedPath = Path.GetFullPath(fullPath);
-        var baseResolved = Path.GetFullPath(basePath);
+        var baseResolved = Path.TrimEndingDirectorySeparator(Path.GetFullPath(basePath));
+        var baseWithSeparator = baseResolved.EndsWith(Path.DirectorySeparatorChar)
+            ? baseResolved
+            : baseResolved + Path.DirectorySeparatorChar;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-        // Ensure the resolved path is within the base path (prevent directory traversal)
-        if (!resolvedPath.StartsWith(baseResolved, StringComparison.OrdinalIgnoreCase))
+        // Ensure the resolved path is the base or lies inside it (prevent directory traversal).
+        // The separator is required so that sibling directories sharing a name prefix are rejected.
+        if (!resolvedPath.Equals(baseResolved, comparison) && !resolvedPath.StartsWith(baseWithSeparator, comparison))
         {
             throw new InvalidOperationException("Path traversal detected - access denied");
         }
