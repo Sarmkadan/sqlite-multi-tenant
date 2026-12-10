@@ -4,6 +4,7 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -31,6 +32,17 @@ public sealed class WebhookService
     {
         _logger = logger;
         _httpClient = new HttpClient { Timeout = DefaultHttpTimeout };
+        _subscriptions = new Dictionary<string, List<WebhookSubscription>>();
+        _semaphore = new SemaphoreSlim(1);
+    }
+
+    /// <summary>
+    /// Creates a service that sends deliveries through the supplied handler; used by tests to stub HTTP.
+    /// </summary>
+    internal WebhookService(ILogger<WebhookService> logger, HttpMessageHandler handler)
+    {
+        _logger = logger;
+        _httpClient = new HttpClient(handler, disposeHandler: false) { Timeout = DefaultHttpTimeout };
         _subscriptions = new Dictionary<string, List<WebhookSubscription>>();
         _semaphore = new SemaphoreSlim(1);
     }
@@ -114,7 +126,10 @@ public sealed class WebhookService
     /// Triggers webhook delivery for an event to all registered subscribers.
     /// Executes asynchronously with retry logic for failed deliveries.
     /// </summary>
-    public async Task TriggerWebhooksAsync(string eventType, object eventData)
+    /// <param name="eventType">The event type whose subscribers receive the delivery.</param>
+    /// <param name="eventData">The data serialised into the payload's Data field.</param>
+    /// <param name="cancellationToken">Cancels in-flight requests and pending retry backoff. Cancellation throws <see cref="OperationCanceledException"/>.</param>
+    public async Task TriggerWebhooksAsync(string eventType, object eventData, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(eventType);
 
@@ -127,9 +142,13 @@ public sealed class WebhookService
 
             var tasks = subscriptions
                 .Where(s => s.IsActive)
-                .Select(s => DeliverWebhookAsync(s, eventData));
+                .Select(s => DeliverWebhookAsync(s, eventData, cancellationToken));
 
             await Task.WhenAll(tasks);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -137,28 +156,32 @@ public sealed class WebhookService
         }
     }
 
-    private async Task DeliverWebhookAsync(WebhookSubscription subscription, object eventData)
+    private async Task DeliverWebhookAsync(WebhookSubscription subscription, object eventData, CancellationToken cancellationToken)
     {
-        int maxAttempts = 3;
-        int attempt = 0;
+        const int maxAttempts = 3;
         TimeSpan delayBetweenRetries = TimeSpan.FromSeconds(5);
+        string target = RedactUrl(subscription.WebhookUrl);
 
-        while (attempt < maxAttempts)
+        // The body is built once per delivery so every retry sends identical bytes and signature;
+        // receivers can deduplicate on DeliveryId. The attempt number travels in a header instead.
+        var payload = new
+        {
+            DeliveryId = Guid.NewGuid().ToString(),
+            EventType = subscription.EventType,
+            Timestamp = DateTime.UtcNow,
+            Data = eventData
+        };
+
+        var json = JsonSerializer.Serialize(payload);
+        var signature = string.IsNullOrEmpty(subscription.Secret)
+            ? null
+            : GenerateHmacSignature(json, subscription.Secret);
+
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
             try
             {
-                attempt++;
-
-                var payload = new
-                {
-                    EventType = subscription.EventType,
-                    Timestamp = DateTime.UtcNow,
-                    Data = eventData,
-                    Attempt = attempt
-                };
-
-                var json = JsonSerializer.Serialize(payload);
-                var content = new StringContent(json, Encoding.UTF8, "application/json");
+                using var content = new StringContent(json, Encoding.UTF8, "application/json");
 
                 // Add headers
                 foreach (var header in subscription.Headers)
@@ -166,54 +189,83 @@ public sealed class WebhookService
                     content.Headers.Add(header.Key, header.Value);
                 }
 
-                // Add signature if secret is configured
-                if (!string.IsNullOrEmpty(subscription.Secret))
+                if (signature is not null)
                 {
-                    var signature = GenerateHmacSignature(json, subscription.Secret);
                     content.Headers.Add("X-Signature", signature);
                 }
 
-                var response = await _httpClient.PostAsync(subscription.WebhookUrl, content);
+                using var request = new HttpRequestMessage(HttpMethod.Post, subscription.WebhookUrl) { Content = content };
+                request.Headers.Add("X-Webhook-Attempt", attempt.ToString(CultureInfo.InvariantCulture));
+
+                using var response = await _httpClient.SendAsync(request, cancellationToken);
 
                 if (response.IsSuccessStatusCode)
                 {
                     _logger.LogInformation(
-                        $"Webhook delivered: {subscription.EventType} to {subscription.WebhookUrl}");
+                        "Webhook delivered: {EventType} to {WebhookTarget}",
+                        subscription.EventType,
+                        target);
                     subscription.LastDeliveryAt = DateTime.UtcNow;
-                    subscription.FailureCount = 0;
+                    subscription.ResetFailureCount();
                     return;
                 }
 
                 _logger.LogWarning(
-                    $"Webhook delivery failed: {subscription.EventType}, Status: {response.StatusCode}, Attempt: {attempt}");
+                    "Webhook delivery failed: {EventType} to {WebhookTarget}, Status: {StatusCode}, Attempt: {Attempt}",
+                    subscription.EventType,
+                    target,
+                    response.StatusCode,
+                    attempt);
 
                 if (attempt < maxAttempts)
                 {
-                    await Task.Delay(delayBetweenRetries);
+                    await Task.Delay(delayBetweenRetries, cancellationToken);
                 }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
+                // Log the exception type only: exception messages can echo the request URL.
                 _logger.LogError(
-                    $"Webhook delivery exception: {subscription.EventType}, Error: {ex.Message}, Attempt: {attempt}");
+                    "Webhook delivery exception: {EventType} to {WebhookTarget}, ExceptionType: {ExceptionType}, Attempt: {Attempt}",
+                    subscription.EventType,
+                    target,
+                    ex.GetType().Name,
+                    attempt);
 
                 if (attempt < maxAttempts)
                 {
-                    await Task.Delay(delayBetweenRetries);
+                    await Task.Delay(delayBetweenRetries, cancellationToken);
                 }
             }
         }
 
-        subscription.FailureCount++;
+        var failureCount = subscription.RecordFailure();
         _logger.LogError(
-            $"Webhook delivery failed after {maxAttempts} attempts: {subscription.EventType}");
+            "Webhook delivery failed after {MaxAttempts} attempts: {EventType} to {WebhookTarget}",
+            maxAttempts,
+            subscription.EventType,
+            target);
 
         // Disable webhook after too many failures
-        if (subscription.FailureCount > 10)
+        if (failureCount > 10)
         {
-            subscription.IsActive = false;
+            subscription.Deactivate();
             _logger.LogWarning("Webhook disabled due to excessive failures: {Id}", subscription.Id);
         }
+    }
+
+    /// <summary>
+    /// Reduces a webhook URL to scheme, host and path so query strings and user info, which may carry tokens, are never logged.
+    /// </summary>
+    private static string RedactUrl(string webhookUrl)
+    {
+        return Uri.TryCreate(webhookUrl, UriKind.Absolute, out var uri)
+            ? $"{uri.Scheme}://{uri.Host}{uri.AbsolutePath}"
+            : "<invalid-url>";
     }
 
     private string GenerateHmacSignature(string payload, string secret)
@@ -287,6 +339,9 @@ public sealed class WebhookService
 
 public sealed class WebhookSubscription
 {
+    private int _isActive;
+    private int _failureCount;
+
     public string Id { get; set; } = string.Empty;
     public string EventType { get; set; } = string.Empty;
     public string WebhookUrl { get; set; } = string.Empty;
@@ -294,8 +349,39 @@ public sealed class WebhookSubscription
     public string? Secret { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? LastDeliveryAt { get; set; }
-    public bool IsActive { get; set; }
-    public int FailureCount { get; set; }
+
+    public bool IsActive
+    {
+        get => Volatile.Read(ref _isActive) != 0;
+        set => Volatile.Write(ref _isActive, value ? 1 : 0);
+    }
+
+    public int FailureCount
+    {
+        get => Volatile.Read(ref _failureCount);
+        set => Volatile.Write(ref _failureCount, value);
+    }
+
+    /// <summary>
+    /// Atomically increments the failure count and returns the new value.
+    /// </summary>
+    internal int RecordFailure() => Interlocked.Increment(ref _failureCount);
+
+    /// <summary>
+    /// Atomically resets the failure count to zero after a successful delivery.
+    /// </summary>
+    internal void ResetFailureCount()
+    {
+        Interlocked.Exchange(ref _failureCount, 0);
+    }
+
+    /// <summary>
+    /// Atomically marks the subscription inactive so it is skipped by future deliveries.
+    /// </summary>
+    internal void Deactivate()
+    {
+        Interlocked.Exchange(ref _isActive, 0);
+    }
 
     /// <summary>
     /// Returns a summary of the subscription: ID, webhook URL, event type and active flag.
