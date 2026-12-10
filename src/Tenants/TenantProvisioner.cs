@@ -56,7 +56,7 @@ public sealed class TenantProvisioner
     /// <param name="tenantName">Display name for the tenant.</param>
     /// <param name="settings">Optional tenant-specific configuration settings.</param>
     /// <returns>The newly created <see cref="Tenant"/> entity.</returns>
-    /// <exception cref="ArgumentException">Thrown when tenantId or tenantName is empty.</exception>
+    /// <exception cref="ArgumentException">Thrown when tenantId or tenantName is empty, or when tenantId fails <see cref="TenantNameValidator.ValidateTenantId"/>.</exception>
     public async Task<Tenant> ProvisionTenantAsync(string tenantId, string tenantName,
         TenantSettings? settings = null)
     {
@@ -70,10 +70,16 @@ public sealed class TenantProvisioner
             throw new ArgumentException("Tenant name cannot be empty", nameof(tenantName));
         }
 
+        var idValidation = TenantNameValidator.ValidateTenantId(tenantId);
+        if (!idValidation.IsValid)
+        {
+            throw new ArgumentException(idValidation.Error, nameof(tenantId));
+        }
+
         try
         {
             // Create tenant directory
-            var tenantDir = Path.Combine(_basePath, tenantId);
+            var tenantDir = PathUtilities.SafeCombinePath(_basePath, tenantId);
             Directory.CreateDirectory(tenantDir);
 
             var dbPath = Path.Combine(tenantDir, $"{tenantId}.db");
@@ -137,6 +143,12 @@ public sealed class TenantProvisioner
             throw new ArgumentException("Target tenant ID cannot be empty", nameof(targetTenantId));
         }
 
+        var targetValidation = TenantNameValidator.ValidateTenantId(targetTenantId);
+        if (!targetValidation.IsValid)
+        {
+            throw new ArgumentException(targetValidation.Error, nameof(targetTenantId));
+        }
+
         try
         {
             var sourceTenant = await _tenantRepository.GetByIdAsync(sourceTenantId);
@@ -145,7 +157,7 @@ public sealed class TenantProvisioner
                 throw new InvalidOperationException($"Source tenant {sourceTenantId} not found");
             }
 
-            var targetDir = Path.Combine(_basePath, targetTenantId);
+            var targetDir = PathUtilities.SafeCombinePath(_basePath, targetTenantId);
             Directory.CreateDirectory(targetDir);
 
             var sourceDbPath = sourceTenant.DatabasePath;
@@ -319,7 +331,7 @@ public sealed class TenantProvisioner
                 throw new InvalidOperationException($"Database file for tenant {oldTenantId} not found at {sourcePath}");
             }
 
-            var targetDir = Path.Combine(_basePath, targetId);
+            var targetDir = PathUtilities.SafeCombinePath(_basePath, targetId);
             var targetPath = Path.Combine(targetDir, $"{targetId}.db");
             var tempPath = targetPath + ".rename-tmp";
 
@@ -424,6 +436,9 @@ public sealed class TenantProvisioner
 
         try
         {
+            // Resolve before touching anything so a traversal id cannot delete files outside the tenant root.
+            var tenantDir = PathUtilities.SafeCombinePath(_basePath, tenantId);
+
             var tenant = await _tenantRepository.GetByIdAsync(tenantId);
             if (tenant is null)
             {
@@ -438,7 +453,6 @@ public sealed class TenantProvisioner
             }
 
             // Delete tenant directory
-            var tenantDir = Path.Combine(_basePath, tenantId);
             if (Directory.Exists(tenantDir))
             {
                 Directory.Delete(tenantDir, recursive: true);
@@ -551,9 +565,15 @@ WHERE type='table' AND name IN ('Tenants', 'AuditLog')";
             throw new ArgumentException("Encryption key cannot be empty", nameof(encryptionKey));
         }
 
+        var idValidation = TenantNameValidator.ValidateTenantId(tenantId);
+        if (!idValidation.IsValid)
+        {
+            throw new ArgumentException(idValidation.Error, nameof(tenantId));
+        }
+
         try
         {
-            var tenantDir = Path.Combine(_basePath, tenantId);
+            var tenantDir = PathUtilities.SafeCombinePath(_basePath, tenantId);
             Directory.CreateDirectory(tenantDir);
 
             var dbPath = Path.Combine(tenantDir, $"{tenantId}.db");

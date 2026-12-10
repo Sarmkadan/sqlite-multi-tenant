@@ -163,4 +163,74 @@ public sealed class TenantProvisionerTests : IDisposable
 
         _mockLogger.LogInformation("DeprovisionTenantAsync_WithInvalidId completed");
     }
+
+    /// <summary>
+    /// Tests that provisioning with a path-like tenant ID throws and creates nothing outside the base path.
+    /// </summary>
+    [Theory]
+    [InlineData("../x")]
+    [InlineData("a/b")]
+    public async Task ProvisionTenantAsync_WithPathLikeId_ThrowsAndCreatesNothingOutsideBasePath(string tenantId)
+    {
+        // Arrange
+        var outsideDir = Path.GetFullPath(Path.Combine(_basePath, tenantId));
+        var existedBefore = Directory.Exists(outsideDir);
+
+        // Act
+        var act = async () => await _provisioner.ProvisionTenantAsync(tenantId, "Tenant");
+
+        // Assert
+        await act.Should().ThrowAsync<ArgumentException>();
+        Directory.Exists(outsideDir).Should().Be(existedBefore);
+    }
+
+    /// <summary>
+    /// Tests that provisioning with an absolute tenant ID throws and does not create that absolute path.
+    /// </summary>
+    [Fact]
+    public async Task ProvisionTenantAsync_WithAbsolutePathId_ThrowsAndCreatesNothing()
+    {
+        // Arrange
+        var tenantId = Path.Combine(Path.GetTempPath(), $"provisioner_abs_{Guid.NewGuid():N}");
+
+        // Act
+        var act = async () => await _provisioner.ProvisionTenantAsync(tenantId, "Tenant");
+
+        // Assert
+        await act.Should().ThrowAsync<ArgumentException>();
+        Directory.Exists(tenantId).Should().BeFalse();
+    }
+
+    /// <summary>
+    /// Tests that deprovisioning with a path-like tenant ID throws and leaves a directory outside the base path intact.
+    /// </summary>
+    [Fact]
+    public async Task DeprovisionTenantAsync_WithTraversalId_LeavesDirectoryOutsideBasePathIntact()
+    {
+        // Arrange
+        var outsideName = $"provisioner_outside_{Guid.NewGuid():N}";
+        var outsideDir = Path.Combine(Path.GetTempPath(), outsideName);
+        Directory.CreateDirectory(outsideDir);
+        var sentinel = Path.Combine(outsideDir, "keep.txt");
+        await File.WriteAllTextAsync(sentinel, "keep");
+        var tenantId = $"../{outsideName}";
+
+        try
+        {
+            // Act
+            var act = async () => await _provisioner.DeprovisionTenantAsync(tenantId);
+
+            // Assert
+            await act.Should().ThrowAsync<InvalidOperationException>();
+            Directory.Exists(outsideDir).Should().BeTrue();
+            File.Exists(sentinel).Should().BeTrue();
+        }
+        finally
+        {
+            if (Directory.Exists(outsideDir))
+            {
+                Directory.Delete(outsideDir, true);
+            }
+        }
+    }
 }
