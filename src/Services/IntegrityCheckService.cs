@@ -304,63 +304,62 @@ public sealed class IntegrityCheckService : IIntegrityCheckService
             // Sequential processing
             foreach (var tenantId in tenantIds)
             {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
-
-                try
-                {
-                    var result = await CheckTenantIntegrityAsync(tenantId, cancellationToken);
-                    results.Add(result);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Failed to check integrity for tenant {TenantId}", tenantId);
-                    results.Add(new TenantIntegrityCheckResult
-                    {
-                        TenantId = tenantId,
-                        TenantName = "Unknown",
-                        IsOk = false,
-                        Error = ex.Message,
-                        CheckedAt = DateTime.UtcNow
-                    });
-                }
+                cancellationToken.ThrowIfCancellationRequested();
+                results.Add(await CheckTenantOrFailureAsync(tenantId, cancellationToken));
             }
         }
         else
         {
-            // Parallel processing using Task.WhenAll
+            // Parallel processing bounded by MaxDegreeOfParallelism; results keep the input order
+            var tenantArray = tenantIds.ToArray();
+            var slots = new TenantIntegrityCheckResult[tenantArray.Length];
             var options = new ParallelOptions
             {
                 CancellationToken = cancellationToken,
                 MaxDegreeOfParallelism = maxDegreeOfParallelism
             };
 
-            var tenantTasks = tenantIds.Select(async tenantId =>
-            {
-                try
+            await Parallel.ForEachAsync(
+                Enumerable.Range(0, tenantArray.Length),
+                options,
+                async (index, ct) =>
                 {
-                    return await CheckTenantIntegrityAsync(tenantId, cancellationToken);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Failed to check integrity for tenant {TenantId}", tenantId);
-                    return new TenantIntegrityCheckResult
-                    {
-                        TenantId = tenantId,
-                        TenantName = "Unknown",
-                        IsOk = false,
-                        Error = ex.Message,
-                        CheckedAt = DateTime.UtcNow
-                    };
-                }
-            }).ToList();
+                    slots[index] = await CheckTenantOrFailureAsync(tenantArray[index], ct);
+                });
 
-            await Task.WhenAll(tenantTasks);
-            results.AddRange(tenantTasks.Select(t => t.Result));
+            results.AddRange(slots);
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Runs the integrity check for one tenant and converts non-cancellation failures into a failed result.
+    /// Cancellation is propagated to the caller as <see cref="OperationCanceledException"/>.
+    /// </summary>
+    private async Task<TenantIntegrityCheckResult> CheckTenantOrFailureAsync(
+        string tenantId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await CheckTenantIntegrityAsync(tenantId, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to check integrity for tenant {TenantId}", tenantId);
+            return new TenantIntegrityCheckResult
+            {
+                TenantId = tenantId,
+                TenantName = "Unknown",
+                IsOk = false,
+                Error = ex.Message,
+                CheckedAt = DateTime.UtcNow
+            };
+        }
     }
 }
