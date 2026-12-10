@@ -203,16 +203,9 @@ public sealed class EncryptionService : IEncryptionService
             // Derive key from password with extracted salt
             byte[] derivedKey = DeriveKeyFromPassword(plainText, salt);
 
-            // Compare hashes
-            for (int i = 0; i < derivedKey.Length; i++)
-            {
-                if (derivedKey[i] != hashBytes[i + (_options.SaltSize / 8)])
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            // Compare hashes in constant time
+            ReadOnlySpan<byte> storedKey = hashBytes.AsSpan(_options.SaltSize / 8, derivedKey.Length);
+            return CryptographicOperations.FixedTimeEquals(derivedKey, storedKey);
         }
         catch (Exception ex)
         {

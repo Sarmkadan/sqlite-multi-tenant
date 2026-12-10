@@ -509,4 +509,40 @@ public class EncryptionServiceTests
         // Assert
         decryptedText.Should().Be(plainText);
     }
+
+    /// <summary>
+    /// Tests that a password hashed with HashPassword is accepted by VerifyHash (round trip).
+    /// </summary>
+    [Fact]
+    public void HashPassword_VerifyHash_RoundTrip_ReturnsTrue()
+    {
+        // Arrange
+        var password = "RoundTripPassword!42";
+
+        // Act
+        var hash = _encryptionService.HashPassword(password);
+        var isValid = _encryptionService.VerifyHash(password, hash);
+
+        // Assert
+        isValid.Should().BeTrue();
+    }
+
+    /// <summary>
+    /// Tests that VerifyHash returns false when a single byte of the stored derived key is altered.
+    /// </summary>
+    [Fact]
+    public void VerifyHash_WithTamperedDerivedKey_ReturnsFalse()
+    {
+        // Arrange
+        var password = "TamperTestPassword!7";
+        var hashBytes = Convert.FromBase64String(_encryptionService.HashPassword(password));
+        hashBytes[^1] ^= 0x01;
+        var tamperedHash = Convert.ToBase64String(hashBytes);
+
+        // Act
+        var isValid = _encryptionService.VerifyHash(password, tamperedHash);
+
+        // Assert
+        isValid.Should().BeFalse();
+    }
 }

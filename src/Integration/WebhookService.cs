@@ -4,6 +4,7 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -237,11 +238,25 @@ public sealed class WebhookService
         ArgumentException.ThrowIfNullOrEmpty(signature);
         ArgumentException.ThrowIfNullOrEmpty(secret);
 
+        byte[] providedSignature;
+        try
+        {
+            providedSignature = Convert.FromHexString(signature);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+
         using (var hmac = new System.Security.Cryptography.HMACSHA256(Encoding.UTF8.GetBytes(secret)))
         {
             var hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(payload));
-            var computedSignature = Convert.ToHexString(hash);
-            return string.Equals(computedSignature, signature, StringComparison.OrdinalIgnoreCase);
+            if (providedSignature.Length != hash.Length)
+            {
+                return false;
+            }
+
+            return CryptographicOperations.FixedTimeEquals(hash, providedSignature);
         }
     }
 
