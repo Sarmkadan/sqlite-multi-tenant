@@ -389,4 +389,305 @@ public sealed class RateLimiterTests
         var status = await _rateLimiter.GetStatusAsync(identifier);
         status.CurrentCount.Should().Be(maxRequests);
     }
+
+    /// <summary>
+    /// Tests that a request older than the window is evicted from the sliding window.
+    /// </summary>
+    [Fact]
+    public async Task CheckLimitAsync_RequestOlderThanWindow_IsEvicted()
+    {
+        // Arrange
+        var identifier = "window-evict";
+        var maxRequests = 10;
+        var window = TimeSpan.FromMilliseconds(200);
+        await _rateLimiter.CheckLimitAsync(identifier, maxRequests, window);
+
+        // Wait until the first request is well past the window boundary (sleeps only lengthen, so this holds under load)
+        await Task.Delay(400);
+
+        // Act
+        var result = await _rateLimiter.CheckLimitAsync(identifier, maxRequests, window);
+
+        // Assert - only the new request remains
+        result.CurrentCount.Should().Be(1);
+    }
+
+    /// <summary>
+    /// Tests that a request still inside the window is retained by the sliding window.
+    /// </summary>
+    [Fact]
+    public async Task CheckLimitAsync_RequestInsideWindow_IsRetained()
+    {
+        // Arrange
+        var identifier = "window-retain";
+        var maxRequests = 10;
+        var window = TimeSpan.FromSeconds(2);
+        await _rateLimiter.CheckLimitAsync(identifier, maxRequests, window);
+
+        // Wait for a short time, well inside the window
+        await Task.Delay(100);
+
+        // Act
+        var result = await _rateLimiter.CheckLimitAsync(identifier, maxRequests, window);
+
+        // Assert - both requests remain
+        result.CurrentCount.Should().Be(2);
+    }
+
+    /// <summary>
+    /// Tests that <see cref="RateLimitResult.ResetTime"/> is based on the oldest tracked request, not the newest.
+    /// </summary>
+    [Fact]
+    public async Task CheckLimitAsync_WithNonEmptyBucket_ResetTimeIsOldestRequestPlusWindow()
+    {
+        // Arrange
+        var identifier = "reset-oldest";
+        var maxRequests = 10;
+        var window = TimeSpan.FromSeconds(2);
+        var first = await _rateLimiter.CheckLimitAsync(identifier, maxRequests, window);
+
+        await Task.Delay(200);
+
+        // Act
+        var second = await _rateLimiter.CheckLimitAsync(identifier, maxRequests, window);
+
+        // Assert - the oldest request is unchanged, so the reset time does not move forward
+        second.ResetTime.Should().Be(first.ResetTime);
+
+        // The reset time is anchored ~200ms earlier than "now + window", i.e. on the first request
+        second.ResetTime.Should().BeBefore(DateTime.UtcNow.Add(window).AddMilliseconds(-100));
+    }
+
+    /// <summary>
+    /// Tests that <see cref="RateLimitResult.ResetTime"/> is now plus window when no requests are tracked.
+    /// </summary>
+    [Fact]
+    public async Task CheckLimitAsync_WithEmptyBucket_ResetTimeIsNowPlusWindow()
+    {
+        // Arrange - maxRequests of 0 never records a request, so the bucket stays empty
+        var identifier = "reset-empty";
+        var window = TimeSpan.FromSeconds(30);
+        var before = DateTime.UtcNow;
+
+        // Act
+        var result = await _rateLimiter.CheckLimitAsync(identifier, 0, window);
+
+        // Assert
+        result.CurrentCount.Should().Be(0);
+        result.ResetTime.Should().BeOnOrAfter(before.Add(window));
+        result.ResetTime.Should().BeOnOrBefore(DateTime.UtcNow.Add(window));
+    }
+
+    /// <summary>
+    /// Tests that a limit of zero denies every request and records nothing.
+    /// </summary>
+    [Fact]
+    public async Task CheckLimitAsync_WithZeroMaxRequests_AlwaysDenies()
+    {
+        // Arrange
+        var identifier = "zero-max";
+        var window = TimeSpan.FromSeconds(10);
+
+        // Act
+        var results = new List<RateLimitResult>();
+        for (var i = 0; i < 3; i++)
+        {
+            results.Add(await _rateLimiter.CheckLimitAsync(identifier, 0, window));
+        }
+
+        // Assert
+        results.Should().OnlyContain(r => !r.IsAllowed);
+        results.Should().OnlyContain(r => r.CurrentCount == 0);
+        results.Should().OnlyContain(r => r.RemainingRequests == 0);
+
+        var status = await _rateLimiter.GetStatusAsync(identifier);
+        status.CurrentCount.Should().Be(0);
+    }
+
+    /// <summary>
+    /// Tests that concurrent checks from many tasks for one identifier allow exactly <c>maxRequests</c>.
+    /// </summary>
+    [Fact]
+    public async Task CheckLimitAsync_With100ConcurrentTasks_AllowsExactlyMaxRequests()
+    {
+        // Arrange
+        var identifier = "concurrent-exact";
+        var maxRequests = 25;
+        var window = TimeSpan.FromSeconds(10);
+
+        // Act
+        var tasks = Enumerable.Range(0, 100)
+            .Select(_ => Task.Run(() => _rateLimiter.CheckLimitAsync(identifier, maxRequests, window)))
+            .ToArray();
+        var results = await Task.WhenAll(tasks);
+
+        // Assert
+        results.Count(r => r.IsAllowed).Should().Be(maxRequests);
+        results.Count(r => !r.IsAllowed).Should().Be(100 - maxRequests);
+
+        var status = await _rateLimiter.GetStatusAsync(identifier);
+        status.CurrentCount.Should().Be(maxRequests);
+    }
+
+    /// <summary>
+    /// Tests that <see cref="RateLimiter.ResetAsync"/> is a no-op for an unknown identifier and leaves other buckets intact.
+    /// </summary>
+    [Fact]
+    public async Task ResetAsync_WithUnknownIdentifier_IsNoOp()
+    {
+        // Arrange
+        var known = "reset-known";
+        var window = TimeSpan.FromSeconds(10);
+        await _rateLimiter.CheckLimitAsync(known, 5, window);
+        await _rateLimiter.CheckLimitAsync(known, 5, window);
+
+        // Act
+        var act = async () => await _rateLimiter.ResetAsync("reset-unknown");
+
+        // Assert
+        await act.Should().NotThrowAsync();
+        (await _rateLimiter.GetStatusAsync(known)).CurrentCount.Should().Be(2);
+
+        // Reset of an unknown id must not create a bucket
+        (await _rateLimiter.GetStatusAsync("reset-unknown")).CurrentCount.Should().Be(0);
+        var stats = await _rateLimiter.GetStatisticsAsync();
+        stats.ActiveBuckets.Should().Be(1);
+    }
+
+    /// <summary>
+    /// Tests that <see cref="RateLimiter.GetStatusAsync"/> for an unknown identifier does not create a bucket.
+    /// </summary>
+    [Fact]
+    public async Task GetStatusAsync_ForUnknownIdentifier_DoesNotCreateBucket()
+    {
+        // Arrange
+        var known = "status-known";
+        await _rateLimiter.CheckLimitAsync(known, 5, TimeSpan.FromSeconds(10));
+
+        // Act
+        var status = await _rateLimiter.GetStatusAsync("status-unknown");
+
+        // Assert
+        status.CurrentCount.Should().Be(0);
+        var stats = await _rateLimiter.GetStatisticsAsync();
+        stats.ActiveBuckets.Should().Be(1);
+    }
+
+    /// <summary>
+    /// Tests that <see cref="RateLimiter.GetStatisticsAsync"/> does not throw when no buckets exist.
+    /// </summary>
+    [Fact(Skip = "Known bug: GetStatisticsAsync calls Min/Max on DateTime over an empty bucket dictionary, which throws InvalidOperationException. Un-skip once the production code guards the empty case.")]
+    public async Task GetStatisticsAsync_WithNoBuckets_ShouldNotThrow()
+    {
+        // Arrange - fresh limiter with no buckets
+
+        // Act
+        var act = async () => await _rateLimiter.GetStatisticsAsync();
+
+        // Assert
+        await act.Should().NotThrowAsync();
+    }
+
+    /// <summary>
+    /// Tests that the cleanup timer removes buckets idle longer than <see cref="RateLimiterOptions.ExpirationTime"/>
+    /// and keeps buckets that are still being accessed.
+    /// </summary>
+    [Fact]
+    public async Task CleanupTimer_RemovesIdleBuckets_AndKeepsActiveOnes()
+    {
+        // Arrange - short cleanup interval and expiry through the public options
+        var options = new RateLimiterOptions
+        {
+            CleanupInterval = TimeSpan.FromMilliseconds(50),
+            ExpirationTime = TimeSpan.FromMilliseconds(500)
+        };
+        var limiter = new RateLimiter(_mockLogger, options);
+        try
+        {
+            var window = TimeSpan.FromSeconds(10);
+            await limiter.CheckLimitAsync("idle", 100, window);
+
+            // Act - keep "active" accessed well within the expiry while the idle bucket ages out
+            var end = DateTime.UtcNow.AddSeconds(2);
+            while (DateTime.UtcNow < end)
+            {
+                await limiter.CheckLimitAsync("active", int.MaxValue, window);
+                await Task.Delay(25);
+            }
+
+            // Assert
+            (await limiter.GetStatusAsync("idle")).CurrentCount.Should().Be(0);
+            (await limiter.GetStatusAsync("active")).CurrentCount.Should().BeGreaterThan(0);
+            (await limiter.GetStatisticsAsync()).ActiveBuckets.Should().Be(1);
+        }
+        finally
+        {
+            limiter.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Tests that <see cref="RateLimiter.Dispose"/> stops the cleanup timer so idle buckets are no longer purged.
+    /// </summary>
+    [Fact]
+    public async Task Dispose_StopsCleanupTimer()
+    {
+        // Arrange
+        var options = new RateLimiterOptions
+        {
+            CleanupInterval = TimeSpan.FromMilliseconds(50),
+            ExpirationTime = TimeSpan.FromMilliseconds(100)
+        };
+        var limiter = new RateLimiter(_mockLogger, options);
+        await limiter.CheckLimitAsync("disposed-idle", 5, TimeSpan.FromSeconds(10));
+
+        // Act
+        limiter.Dispose();
+        await Task.Delay(500);
+
+        // Assert - without a running timer the expired bucket is still tracked
+        (await limiter.GetStatusAsync("disposed-idle")).CurrentCount.Should().Be(1);
+    }
+
+    /// <summary>
+    /// Tests that calling <see cref="RateLimiter.Dispose"/> more than once does not throw.
+    /// </summary>
+    [Fact]
+    public void Dispose_CalledTwice_DoesNotThrow()
+    {
+        // Arrange
+        var limiter = new RateLimiter(_mockLogger);
+
+        // Act
+        var act = () =>
+        {
+            limiter.Dispose();
+            limiter.Dispose();
+        };
+
+        // Assert
+        act.Should().NotThrow();
+    }
+
+    /// <summary>
+    /// Tests that the limiter keeps enforcing limits after <see cref="RateLimiter.Dispose"/>, since Dispose only stops the timer.
+    /// </summary>
+    [Fact]
+    public async Task CheckLimitAsync_AfterDispose_StillEnforcesLimit()
+    {
+        // Arrange
+        var limiter = new RateLimiter(_mockLogger);
+        limiter.Dispose();
+        var window = TimeSpan.FromSeconds(10);
+
+        // Act
+        var results = new List<RateLimitResult>();
+        for (var i = 0; i < 3; i++)
+        {
+            results.Add(await limiter.CheckLimitAsync("after-dispose", 2, window));
+        }
+
+        // Assert
+        results.Select(r => r.IsAllowed).Should().Equal(true, true, false);
+    }
 }
